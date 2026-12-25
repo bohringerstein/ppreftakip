@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plaka Takip — Canlı Panel</title>
+<style>
+  :root {
+    --ground:   #0C1322;
+    --surface:  #151F36;
+    --surface2: #1B2744;
+    --line:     #263352;
+    --text:     #E8EDF6;
+    --muted:    #8C99B0;
+    --accent:   #3D74F0;   /* plaka bandı mavisinin ekran karşılığı */
+    --band:     #1E50C8;   /* TR bandı */
+    --plate-bg: #F4F6F8;
+    --plate-ink:#10151C;
+    --ok:       #3DBE6B;
+    --warn:     #E8A33D;
+    --danger:   #FF4D57;
+    --font-din:  Bahnschrift, "Arial Narrow", "Segoe UI", sans-serif;
+    --font-body: "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { height: 100%; }
+  body {
+    min-height: 100%;
+    background: var(--ground);
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: 15px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---------- üst şerit ---------- */
+  .topbar {
+    display: flex; align-items: center; gap: 14px 20px; flex-wrap: wrap;
+    padding: 14px 24px;
+    background: linear-gradient(180deg, #111B30, var(--ground));
+    border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand .bandmark {
+    width: 14px; height: 34px; border-radius: 3px;
+    background: var(--band);
+    display: flex; align-items: flex-end; justify-content: center;
+    color: #fff; font-family: var(--font-din); font-size: 9px; padding-bottom: 3px;
+  }
+  .brand h1 {
+    font-family: var(--font-din);
+    font-size: 21px; font-weight: 600; letter-spacing: .06em;
+    text-transform: uppercase;
+  }
+  .brand .sub { font-size: 12px; color: var(--muted); letter-spacing: .02em; }
+
+  .counts { display: flex; gap: 22px; margin-left: 28px; }
+  .count { display: flex; align-items: baseline; gap: 7px; }
+  .count b { font-family: var(--font-din); font-size: 26px; font-weight: 600; line-height: 1; }
+  .count span { font-size: 12px; color: var(--muted); }
+  .count.c-danger b { color: var(--danger); }
+
+  .topbar .right { margin-left: auto; display: flex; align-items: center; gap: 18px; }
+  #conn { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
+  #conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+  #conn.on .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  #clock { font-family: var(--font-din); font-size: 26px; font-weight: 500; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+
+  /* ---------- ana düzen ---------- */
+  main { flex: 1; display: flex; flex-direction: column; gap: 20px; padding: 20px 24px 28px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .cols > section { min-width: 0; }   /* grid çocuğu içerikten dar olabilsin — yatay taşmayı önler */
+  @media (max-width: 1100px) { .cols { grid-template-columns: 1fr; } }
+
+  section > h2 {
+    font-family: var(--font-din);
+    font-size: 13px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--muted);
+    display: flex; align-items: baseline; gap: 10px;
+    margin-bottom: 12px;
+  }
+  section > h2 .freshness { margin-left: auto; font-family: var(--font-body); font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+
+  /* ---------- plaka çipi ---------- */
+  .plate {
+    display: inline-flex; align-items: stretch;
+    background: var(--plate-bg);
+    border-radius: 5px;
+    overflow: hidden;
+    box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, 0 2px 6px rgba(0,0,0,.45);
+    white-space: nowrap;
+  }
+  .plate .band {
+    background: var(--band); color: #fff;
+    font-family: var(--font-din); font-size: .42em; font-weight: 600;
+    display: flex; align-items: flex-end; justify-content: center;
+    padding: 0 .28em .22em;
+  }
+  .plate .no {
+    font-family: var(--font-din); font-weight: 600; color: var(--plate-ink);
+    letter-spacing: .07em;
+    padding: .14em .5em .1em .42em;
+  }
+  .plate.lg { font-size: 26px; }
+  .plate.sm { font-size: 16px; }
+  .plate.ghost { background: var(--surface2); box-shadow: none; border: 1px dashed var(--line); }
+  .plate.ghost .band { background: #35466E; }
+  .plate.ghost .no { color: var(--muted); font-size: .62em; align-self: center; letter-spacing: .03em; }
+
+  /* ---------- aktif kartlar ---------- */
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--ok);
+    border-radius: 10px;
+    padding: 16px 16px 14px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .card .row1 { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+  .card .timer {
+    margin-left: auto; text-align: right; white-space: nowrap;
+    font-family: var(--font-mono); font-size: 19px; font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .card .timer small { display: block; font-family: var(--font-body); font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .card .who { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .card .who .name { font-size: 17px; font-weight: 600; color: var(--accent); }
+  .card .who .veh { font-size: 13.5px; color: var(--muted); }
+  .card .tags { display: flex; gap: 8px; flex-wrap: wrap; min-height: 22px; margin-top: auto; }
+
+  .card.warn   { border-left-color: var(--warn); }
+  .card.danger {
+    border-left-color: var(--danger);
+    border-color: #58242B;
+    background: linear-gradient(180deg, #221119, var(--surface));
+  }
+  @keyframes conflictPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255,77,87,0); }
+    50%      { box-shadow: 0 0 18px 2px rgba(255,77,87,.35); }
+  }
+  .card.danger { animation: conflictPulse 2.2s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) {
+    .card.danger { animation: none; box-shadow: 0 0 14px 2px rgba(255,77,87,.3); }
+  }
+
+  .tag {
+    font-size: 11.5px; font-weight: 600; letter-spacing: .03em;
+    padding: 3px 10px; border-radius: 99px;
+  }
+  .t-ok     { background: #15301F; color: var(--ok); }
+  .t-warn   { background: #332A12; color: var(--warn); }
+  .t-danger { background: #3A161B; color: var(--danger); }
+  .t-mute   { background: #212C47; color: var(--muted); }
+
+  /* ---------- listeler (bekleyen + geçmiş) ---------- */
+  .panelbox {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .listrow {
+    display: flex; align-items: center; gap: 14px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+  }
+  .listrow:last-child { border-bottom: none; }
+  .listrow .meta { color: var(--muted); font-size: 13px; }
+  .listrow .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .listrow > * { flex-shrink: 0; }
+  .listrow > .grow { flex-shrink: 1; }
+  .listrow .op { font-weight: 600; color: var(--accent); }
+  .listrow .when { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
+
+  .empty {
+    padding: 26px 18px; text-align: center; color: var(--muted); font-size: 14px;
+  }
+  .empty b { color: var(--text); font-weight: 600; display: block; margin-bottom: 4px; }
+
+  .scrollbox { max-height: 44vh; overflow-y: auto; }
+  .scrollbox::-webkit-scrollbar { width: 8px; }
+  .scrollbox::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <div class="bandmark">TR</div>
+    <div>
+      <h1>Plaka Takip</h1>
+      <div class="sub">Referanslama canlı panosu</div>
+    </div>
+  </div>
+  <div class="counts">
+    <div class="count"><b id="nActive">0</b><span>işleniyor</span></div>
+    <div class="count"><b id="nPending">0</b><span>bekliyor</span></div>
+    <div class="count c-danger" id="conflictCount" hidden><b id="nConflict">0</b><span>çakışma</span></div>
+  </div>
+  <div class="right">
+    <span id="conn"><span class="dot"></span><span id="connText">bağlanıyor…</span></span>
+    <span id="clock">--:--:--</span>
+  </div>
+</div>
+
+<main>
+  <section>
+    <h2>Şu an işleniyor</h2>
+    <div class="cards" id="activeCards"></div>
+    <div class="panelbox" id="activeEmpty">
+      <div class="empty"><b>Şu an kimse talep işlemiyor</b>Bir operatör referans talebi açtığında burada anında görünür.</div>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section>
+      <h2>Bekleyen talepler — sahipsiz <span class="freshness" id="queueFreshness"></span></h2>
+      <div class="panelbox">
+        <div class="scrollbox" id="pendingList"></div>
+        <div class="empty" id="pendingEmpty"><b>Bekleyen talep yok</b>Yeni talepler Parçaplanı listesi açık olan bir bilgisayardan otomatik okunur.</div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Son işlemler</h2>
+      <div class="panelbox">
+        <div class="scrollbox" id="recentList"></div>
+        <div class="empty" id="recentEmpty"><b>Henüz tamamlanan işlem yok</b>Cevaplanan ve kapatılan talepler burada listelenir.</div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+'use strict';
+let state = null;
+
+// Erişim anahtarı: panel ?key=... ile açılır; tüm API çağrılarına eklenir.
+const API_KEY = new URLSearchParams(location.search).get('key') ?? '';
+const withKey = (p) => API_KEY ? `${p}${p.includes('?') ? '&' : '?'}key=${encodeURIComponent(API_KEY)}` : p;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '—';
+
+function fmtDur(fromIso) {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(fromIso).getTime()) / 1000));
+  const m = Math.floor(s / 60), h = Math.floor(m / 60);
+  if (h) return `${h}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function fmtAgo(iso) {
+  if (!iso) return '';
+  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  return m < 1 ? 'az önce güncellendi' : `${m} dk önce güncellendi`;
+}
+
+// Plaka "34ABC123" -> "34 ABC 123" olarak boşluklanır (gerçek plaka dizilimi)
+function spacedPlate(p) {
+  const m = String(p).toUpperCase().replace(/\s+/g, '').match(/^(\d{2})([A-ZÇĞİÖŞÜ]{1,3})(\d{2,5})$/);
+  return m ? `${m[1]} ${m[2]} ${m[3]}` : String(p).toUpperCase();
+}
+
+function plateChip(row, size) {
+  if (row.plate) {
+    return `<span class="plate ${size}"><span class="band">TR</span><span class="no">${esc(spacedPlate(row.plate))}</span></span>`;
+  }
+  const alt = row.chassis ? `ŞASİ …${esc(String(row.chassis).slice(-7))}` : `TALEP #${esc(row.talepId)}`;
+  return `<span class="plate ${size} ghost" title="Plaka çözülemedi"><span class="band">TR</span><span class="no">${alt}</span></span>`;
+}
+
+const REASONS = {
+  submitted:  ['Gönderildi', 't-ok'],
+  tab_closed: ['Kapatıldı', 't-mute'],
+  navigated:  ['Sayfadan çıkıldı', 't-mute'],
+  pagehide:   ['Kapatıldı', 't-mute'],
+  expired:    ['Zaman aşımı', 't-warn'],
+};
+
+function render() {
+  if (!state) return;
+  const act = state.activeClaims ?? [];
+  const pend = state.pendingUnclaimed ?? [];
+  const rec = state.recent ?? [];
+  const conflicts = act.filter((r) => r.conflictWith?.length).length;
+
+  // üst sayaçlar
+  document.getElementById('nActive').textContent = act.length;
+  document.getElementById('nPending').textContent = pend.length;
+  document.getElementById('nConflict').textContent = conflicts;
+  document.getElementById('conflictCount').hidden = !conflicts;
+
+  // aktif kartlar
+  document.getElementById('activeEmpty').hidden = !!act.length;
+  document.getElementById('activeCards').innerHTML = act.map((r) => {
+    const conflict = r.conflictWith?.length;
+    const cls = conflict ? 'danger' : (r.isStale || !r.visible) ? 'warn' : '';
+    const veh = [r.brand, r.model].filter(Boolean).join(' ');
+    const tags = [];
+    if (conflict) tags.push(`<span class="tag t-danger">⚠ ÇAKIŞMA — ${esc(r.conflictWith.join(', '))} de açtı</span>`);
+    if (r.isStale) tags.push('<span class="tag t-warn">30 dk+ açık</span>');
+    if (!r.visible && !conflict) tags.push('<span class="tag t-mute">sekme arka planda</span>');
+    if (r.tabCount > 1) tags.push(`<span class="tag t-mute">${r.tabCount} sekme</span>`);
+    if (!tags.length) tags.push('<span class="tag t-ok">aktif</span>');
+    return `<div class="card ${cls}">
+      <div class="row1">
+        ${plateChip(r, 'lg')}
+        <div class="timer" data-dur="${esc(r.openedTs)}">${fmtDur(r.openedTs)}<small>${fmtTime(r.openedTs)}'den beri</small></div>
+      </div>
+      <div class="who">
+        <span class="name">${esc(r.operator)}</span>
+        <span class="veh">${esc(veh)}${r.fileNumber ? ` · Dosya ${esc(r.fileNumber)}` : ''}</span>
+      </div>
+      <div class="tags">${tags.join('')}</div>
+    </div>`;
+  }).join('');
+
+  // bekleyenler (+ tazelik uyarısı: kuyruk verisi eskidiyse sarı göster)
+  const fresh = document.getElementById('queueFreshness');
+  const queueAgeMin = state.queueUpdatedAt
+    ? (Date.now() - new Date(state.queueUpdatedAt).getTime()) / 60000 : Infinity;
+  fresh.textContent = fmtAgo(state.queueUpdatedAt)
+    + (queueAgeMin > 10 && state.queueUpdatedAt ? ' — veri bayat: hiçbir PC’de liste sayfası açık olmayabilir' : '');
+  fresh.style.color = queueAgeMin > 5 ? 'var(--warn)' : '';
+  document.getElementById('pendingEmpty').hidden = !!pend.length;
+  document.getElementById('pendingList').innerHTML = pend.map((r) => `<div class="listrow">
+      ${plateChip(r, 'sm')}
+      <span class="grow">${esc([r.brand, r.model].filter(Boolean).join(' '))}
+        <span class="meta">${r.customer ? ' · ' + esc(r.customer) : ''}${r.fileNumber ? ' · Dosya ' + esc(r.fileNumber) : ''}</span>
+      </span>
+      <span class="when">${esc(r.dateStr ?? '')}</span>
+    </div>`).join('');
+
+  // son işlemler
+  document.getElementById('recentEmpty').hidden = !!rec.length;
+  document.getElementById('recentList').innerHTML = rec.map((r) => {
+    const [label, cls] = REASONS[r.reason] ?? [r.reason, 't-mute'];
+    return `<div class="listrow">
+      ${plateChip(r, 'sm')}
+      <span class="grow"><span class="op">${esc(r.operator)}</span>
+        <span class="meta">${[r.brand, r.model].filter(Boolean).length ? ' · ' + esc([r.brand, r.model].filter(Boolean).join(' ')) : ''}</span>
+      </span>
+      ${r.hadConflict ? '<span class="tag t-danger" title="Bu talepte çakışma yaşandı">⚠</span>' : ''}
+      <span class="tag ${cls}">${esc(label)}</span>
+      <span class="when">${fmtTime(r.closedTs)}</span>
+    </div>`;
+  }).join('');
+}
+
+// canlı saat + süre sayaçları (render etmeden, saniyede bir)
+setInterval(() => {
+  document.querySelectorAll('[data-dur]').forEach((el) => {
+    const small = el.querySelector('small');
+    el.firstChild.textContent = fmtDur(el.dataset.dur);
+    void small; // alt satır sabit kalır
+  });
+  document.getElementById('clock').textContent = new Date().toLocaleTimeString('tr-TR');
+}, 1000);
+
+// SSE + poll yedeği
+let pollTimer = null;
+function setConn(on) {
+  document.getElementById('conn').classList.toggle('on', on);
+  document.getElementById('connText').textContent = on ? 'canlı' : 'bağlantı koptu';
+}
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    try {
+      const r = await fetch(withKey('/api/state'));
+      state = await r.json();
+      render();
+    } catch { /* sunucu kapalı; SSE dönünce düzelir */ }
+  }, 10_000);
+}
+function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+const es = new EventSource(withKey('/api/events'));
+es.onmessage = (ev) => { state = JSON.parse(ev.data); setConn(true); stopPolling(); render(); };
+es.onerror = () => { setConn(false); startPolling(); };
+</script>
+</body>
+</html>

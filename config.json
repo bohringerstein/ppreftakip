@@ -1,0 +1,6 @@
+{
+  "port": 8787,
+  "heartbeatTtlSec": 180,
+  "staleAfterMin": 30,
+  "panelKey": ""
+}

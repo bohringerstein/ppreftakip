@@ -1,0 +1,9 @@
+{
+  "name": "plaka-takip-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Parçaplanı referanslama canlı takip paneli — sıfır bağımlılık (node:http + node:sqlite)",
+  "engines": { "node": ">=22.5" },
+  "scripts": { "start": "node server.js" }
+}
