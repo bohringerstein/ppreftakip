@@ -6,7 +6,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as claims from './lib/claims.js';
-import { upsertQueueRows, recentClosed, history } from './lib/db.js';
+import { upsertQueueRows, recentClosed, history, dailyReport } from './lib/db.js';
 import { addClient, broadcast } from './lib/sse.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -80,6 +80,15 @@ const server = createServer(async (req, res) => {
         const hours = Math.max(1, Math.min(24 * 30, Number(url.searchParams.get('hours')) || 24));
         const since = new Date(Date.now() - hours * 3600_000).toISOString();
         return json(res, 200, { ok: true, ...history(since) });
+      }
+      if (path === '/api/report') {
+        // ?days=0 (varsayılan) bugün, ?days=7 son 7 gün + bugün.
+        // TR günü: UTC+3 sabittir (2016'dan beri DST yok) — gece yarısı buna göre hesaplanır.
+        const days = Math.max(0, Math.min(30, Number(url.searchParams.get('days')) || 0));
+        const TR_OFFSET = 3 * 3600_000;
+        const trDayStart = Math.floor((Date.now() + TR_OFFSET) / 86_400_000) * 86_400_000 - TR_OFFSET;
+        const since = new Date(trDayStart - days * 86_400_000).toISOString();
+        return json(res, 200, { ok: true, ...dailyReport(since) });
       }
       return json(res, 404, { ok: false, error: 'bulunamadı' });
     }

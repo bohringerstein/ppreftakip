@@ -177,6 +177,18 @@
   .listrow .op { font-weight: 600; color: var(--accent); }
   .listrow .when { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
 
+  /* ---------- günlük rapor çipleri ---------- */
+  .oprow { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
+  .opchip {
+    display: flex; align-items: baseline; gap: 8px;
+    background: var(--surface2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 14px;
+  }
+  .opchip b { color: var(--accent); font-size: 14.5px; }
+  .opchip .big { font-family: var(--font-din); font-size: 22px; font-weight: 600; }
+  .opchip .lbl { font-size: 11px; color: var(--muted); }
+  .opchip .meta { font-size: 12px; color: var(--muted); }
+
   .empty {
     padding: 26px 18px; text-align: center; color: var(--muted); font-size: 14px;
   }
@@ -215,6 +227,11 @@
     <div class="panelbox" id="activeEmpty">
       <div class="empty"><b>Şu an kimse talep işlemiyor</b>Bir operatör referans talebi açtığında burada anında görünür.</div>
     </div>
+  </section>
+
+  <section id="todaySection" hidden>
+    <h2>Bugün <span class="freshness" id="todayTotals"></span></h2>
+    <div class="panelbox"><div class="oprow" id="todayOps"></div></div>
   </section>
 
   <div class="cols">
@@ -260,6 +277,27 @@ function fmtAgo(iso) {
   if (!iso) return '';
   const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
   return m < 1 ? 'az önce güncellendi' : `${m} dk önce güncellendi`;
+}
+
+// Saniyeyi kompakt süreye çevirir: "45 sn", "4 dk", "1 sa 12 dk"
+function fmtSpanSec(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s} sn`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} dk`;
+  return `${Math.floor(m / 60)} sa ${m % 60} dk`;
+}
+
+// Portal tarihinden ("24.12.2026 13:40") bekleme yaşı rozeti; tarih çözülemezse boş.
+function ageChip(dateStr) {
+  const m = String(dateStr ?? '').match(/(\d{2})\.(\d{2})\.(\d{4})(?:\s+(\d{2}):(\d{2}))?/);
+  if (!m) return '';
+  const d = new Date(+m[3], +m[2] - 1, +m[1], +(m[4] ?? 0), +(m[5] ?? 0));
+  const h = (Date.now() - d.getTime()) / 3600_000;
+  if (!isFinite(h) || h < 0) return '';
+  const label = h < 1 ? `${Math.round(h * 60)} dk` : `${Math.floor(h)} sa`;
+  const cls = h >= 8 ? 't-danger' : h >= 2 ? 't-warn' : 't-mute';
+  return `<span class="tag ${cls}" title="bekleme süresi">${label}</span>`;
 }
 
 // Plaka "34ABC123" -> "34 ABC 123" olarak boşluklanır (gerçek plaka dizilimi)
@@ -335,6 +373,7 @@ function render() {
       <span class="grow">${esc([r.brand, r.model].filter(Boolean).join(' '))}
         <span class="meta">${r.customer ? ' · ' + esc(r.customer) : ''}${r.fileNumber ? ' · Dosya ' + esc(r.fileNumber) : ''}</span>
       </span>
+      ${ageChip(r.dateStr)}
       <span class="when">${esc(r.dateStr ?? '')}</span>
     </div>`).join('');
 
@@ -349,10 +388,37 @@ function render() {
       </span>
       ${r.hadConflict ? '<span class="tag t-danger" title="Bu talepte çakışma yaşandı">⚠</span>' : ''}
       <span class="tag ${cls}">${esc(label)}</span>
+      <span class="when" title="işlem süresi">${fmtSpanSec((new Date(r.closedTs) - new Date(r.openedTs)) / 1000)}</span>
       <span class="when">${fmtTime(r.closedTs)}</span>
     </div>`;
   }).join('');
 }
+
+// günlük rapor: dakikada bir tazelenir (SSE'den bağımsız, hafif sorgu)
+function renderReport(rep) {
+  const sec = document.getElementById('todaySection');
+  if (!rep?.ok || !rep.totals?.total) { sec.hidden = true; return; }
+  sec.hidden = false;
+  document.getElementById('todayTotals').textContent =
+    `${rep.totals.submitted} gönderildi · ${rep.totals.total} işlem`
+    + (rep.totals.conflicts ? ` · ${rep.totals.conflicts} çakışma` : '');
+  document.getElementById('todayOps').innerHTML = rep.operators.map((o) => `
+    <div class="opchip">
+      <b>${esc(o.operator)}</b>
+      <span class="big">${o.submitted}</span><span class="lbl">gönderildi</span>
+      ${o.total > o.submitted ? `<span class="meta">${o.total - o.submitted} diğer</span>` : ''}
+      ${o.avgHandleSec != null ? `<span class="meta">ort ${fmtSpanSec(o.avgHandleSec)}</span>` : ''}
+      ${o.conflicts ? `<span class="tag t-danger" title="çakışma yaşanan işlem">⚠ ${o.conflicts}</span>` : ''}
+    </div>`).join('');
+}
+async function loadReport() {
+  try {
+    const r = await fetch(withKey('/api/report'));
+    renderReport(await r.json());
+  } catch { /* sunucuya ulaşılamadı; sonraki denemede düzelir */ }
+}
+loadReport();
+setInterval(loadReport, 60_000);
 
 // canlı saat + süre sayaçları (render etmeden, saniyede bir)
 setInterval(() => {
