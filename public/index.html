@@ -289,15 +289,30 @@ function fmtSpanSec(s) {
 }
 
 // Portal tarihinden ("24.12.2026 13:40") bekleme yaşı rozeti; tarih çözülemezse boş.
+// Portal saati Türkiye'dir (sabit UTC+3) — izleyicinin yerel saat dilimine göre değil,
+// UTC+3'e göre kurulur ki farklı dilimden bakan da doğru yaşı görsün.
 function ageChip(dateStr) {
   const m = String(dateStr ?? '').match(/(\d{2})\.(\d{2})\.(\d{4})(?:\s+(\d{2}):(\d{2}))?/);
   if (!m) return '';
-  const d = new Date(+m[3], +m[2] - 1, +m[1], +(m[4] ?? 0), +(m[5] ?? 0));
-  const h = (Date.now() - d.getTime()) / 3600_000;
+  const ms = Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] ?? 0), +(m[5] ?? 0)) - 3 * 3600_000;
+  const h = (Date.now() - ms) / 3600_000;
   if (!isFinite(h) || h < 0) return '';
-  const label = h < 1 ? `${Math.round(h * 60)} dk` : `${Math.floor(h)} sa`;
+  const mins = Math.round(h * 60);
+  const label = mins < 60 ? `${mins} dk` : `${Math.floor(h)} sa`;
   const cls = h >= 8 ? 't-danger' : h >= 2 ? 't-warn' : 't-mute';
   return `<span class="tag ${cls}" title="bekleme süresi">${label}</span>`;
+}
+
+// innerHTML güncellemesi: içerik değişmediyse DOM'a dokunma; değiştiyse kaydırma
+// konumunu koru (scrollbox'ta her SSE yayınında başa dönme sorunu).
+const lastHtml = {};
+function setListHTML(id, html) {
+  if (lastHtml[id] === html) return;
+  const el = document.getElementById(id);
+  const st = el.scrollTop;
+  el.innerHTML = html;
+  el.scrollTop = st;
+  lastHtml[id] = html;
 }
 
 // Plaka "34ABC123" -> "34 ABC 123" olarak boşluklanır (gerçek plaka dizilimi)
@@ -327,7 +342,8 @@ function render() {
   const act = state.activeClaims ?? [];
   const pend = state.pendingUnclaimed ?? [];
   const rec = state.recent ?? [];
-  const conflicts = act.filter((r) => r.conflictWith?.length).length;
+  // Olay sayısı: aynı ihtilafın her tarafı ayrı satır olduğundan talep bazında tekilleştir.
+  const conflicts = new Set(act.filter((r) => r.conflictWith?.length).map((r) => r.talepId)).size;
 
   // üst sayaçlar
   document.getElementById('nActive').textContent = act.length;
@@ -337,7 +353,7 @@ function render() {
 
   // aktif kartlar
   document.getElementById('activeEmpty').hidden = !!act.length;
-  document.getElementById('activeCards').innerHTML = act.map((r) => {
+  setListHTML('activeCards', act.map((r) => {
     const conflict = r.conflictWith?.length;
     const cls = conflict ? 'danger' : (r.isStale || !r.visible) ? 'warn' : '';
     const veh = [r.brand, r.model].filter(Boolean).join(' ');
@@ -358,7 +374,7 @@ function render() {
       </div>
       <div class="tags">${tags.join('')}</div>
     </div>`;
-  }).join('');
+  }).join(''));
 
   // bekleyenler (+ tazelik uyarısı: kuyruk verisi eskidiyse sarı göster)
   const fresh = document.getElementById('queueFreshness');
@@ -368,18 +384,18 @@ function render() {
     + (queueAgeMin > 10 && state.queueUpdatedAt ? ' — veri bayat: hiçbir PC’de liste sayfası açık olmayabilir' : '');
   fresh.style.color = queueAgeMin > 5 ? 'var(--warn)' : '';
   document.getElementById('pendingEmpty').hidden = !!pend.length;
-  document.getElementById('pendingList').innerHTML = pend.map((r) => `<div class="listrow">
+  setListHTML('pendingList', pend.map((r) => `<div class="listrow">
       ${plateChip(r, 'sm')}
       <span class="grow">${esc([r.brand, r.model].filter(Boolean).join(' '))}
         <span class="meta">${r.customer ? ' · ' + esc(r.customer) : ''}${r.fileNumber ? ' · Dosya ' + esc(r.fileNumber) : ''}</span>
       </span>
       ${ageChip(r.dateStr)}
       <span class="when">${esc(r.dateStr ?? '')}</span>
-    </div>`).join('');
+    </div>`).join(''));
 
   // son işlemler
   document.getElementById('recentEmpty').hidden = !!rec.length;
-  document.getElementById('recentList').innerHTML = rec.map((r) => {
+  setListHTML('recentList', rec.map((r) => {
     const [label, cls] = REASONS[r.reason] ?? [r.reason, 't-mute'];
     return `<div class="listrow">
       ${plateChip(r, 'sm')}
@@ -391,7 +407,7 @@ function render() {
       <span class="when" title="işlem süresi">${fmtSpanSec((new Date(r.closedTs) - new Date(r.openedTs)) / 1000)}</span>
       <span class="when">${fmtTime(r.closedTs)}</span>
     </div>`;
-  }).join('');
+  }).join(''));
 }
 
 // günlük rapor: dakikada bir tazelenir (SSE'den bağımsız, hafif sorgu)
@@ -432,25 +448,37 @@ setInterval(() => {
 
 // SSE + poll yedeği
 let pollTimer = null;
-function setConn(on) {
+function setConn(on, text) {
   document.getElementById('conn').classList.toggle('on', on);
-  document.getElementById('connText').textContent = on ? 'canlı' : 'bağlantı koptu';
+  document.getElementById('connText').textContent = text ?? (on ? 'canlı' : 'bağlantı koptu');
 }
 function startPolling() {
   if (pollTimer) return;
   pollTimer = setInterval(async () => {
     try {
       const r = await fetch(withKey('/api/state'));
-      state = await r.json();
+      // 401/hata gövdesini state'e yazma: son geçerli veri ezilip panel bomboş görünüyordu.
+      if (r.status === 401) { setConn(false, 'erişim anahtarı geçersiz'); return; }
+      if (!r.ok) return;
+      const data = await r.json();
+      if (!data || !Array.isArray(data.activeClaims)) return;
+      state = data;
       render();
     } catch { /* sunucu kapalı; SSE dönünce düzelir */ }
   }, 10_000);
 }
 function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
 
-const es = new EventSource(withKey('/api/events'));
-es.onmessage = (ev) => { state = JSON.parse(ev.data); setConn(true); stopPolling(); render(); };
-es.onerror = () => { setConn(false); startPolling(); };
+// EventSource 401 gibi durumlarda KALICI kapanır (kendi kendine yeniden bağlanmaz);
+// kapalı kalmışsa belli aralıkla yeniden kurulur.
+let es = null;
+function connectSSE() {
+  es = new EventSource(withKey('/api/events'));
+  es.onmessage = (ev) => { state = JSON.parse(ev.data); setConn(true); stopPolling(); render(); };
+  es.onerror = () => { setConn(false); startPolling(); };
+}
+connectSSE();
+setInterval(() => { if (es.readyState === EventSource.CLOSED) connectSSE(); }, 15_000);
 </script>
 </body>
 </html>

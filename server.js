@@ -6,19 +6,64 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as claims from './lib/claims.js';
-import { upsertQueueRows, recentClosed, history, dailyReport } from './lib/db.js';
+import { upsertQueueRows, recentClosed, history, dailyReport, dailyMaintenance } from './lib/db.js';
 import { addClient, broadcast } from './lib/sse.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(ROOT, 'config.json'), 'utf8'));
 const PORT = Number(process.env.PORT) || cfg.port || 8787;
 // Erişim anahtarı (internete açık kurulumda zorunlu): env PANEL_KEY ya da config.panelKey.
-// Boşsa kimlik doğrulama kapalıdır (yerel ağ kullanımı).
 const PANEL_KEY = process.env.PANEL_KEY || cfg.panelKey || '';
+
+// Fail-open tuzağına karşı: anahtar yoksa sunucu SESSİZCE herkese açık çalışmasın.
+// (systemd'de env kaybolursa/yazım hatası olursa fark edilmeden PII sızardı.)
+// Yerel/anahtarsız kullanım bilinçli bir tercihse config.json'a "allowInsecureNoAuth": true ekleyin.
+if (!PANEL_KEY && !cfg.allowInsecureNoAuth) {
+  console.error('[plaka-takip] HATA: PANEL_KEY tanımlı değil — anahtarsız başlatma reddedildi.');
+  console.error('[plaka-takip] Yerel kullanım içinse config.json\'a "allowInsecureNoAuth": true ekleyin.');
+  process.exit(1);
+}
 
 function currentState() { return claims.getState(recentClosed(20)); }
 
 claims.init(cfg, () => broadcast(currentState()));
+
+// Günlük bakım: saklama temizliği + VACUUM INTO yedeği (data/backups/, 14 gün tutulur).
+function runMaintenance() {
+  try {
+    const target = dailyMaintenance();
+    console.log(`[plaka-takip] bakım tamam, yedek: ${target}`);
+  } catch (e) {
+    console.error('[plaka-takip] bakım/yedek hatası:', e?.message ?? e);
+  }
+}
+runMaintenance();
+setInterval(runMaintenance, 6 * 3600_000).unref(); // günde ~4 kontrol; yedek günde 1 kez alınır
+
+// --- girdi doğrulama yardımcıları ---
+const isStr = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const idStr = (v, max = 64) => {
+  if (typeof v === 'number' && Number.isFinite(v)) v = String(v);
+  return isStr(v, max) ? v : null;
+};
+const strOrNull = (v, max) => (typeof v === 'string' ? v.slice(0, max) || null : typeof v === 'number' ? String(v).slice(0, max) : null);
+const VALID_REASONS = new Set(['submitted', 'tab_closed', 'navigated', 'pagehide', 'expired']);
+
+// Eklentiden gelen kuyruk satırlarını güvenli şekle indirger (tip/uzunluk/tavan).
+function cleanQueueRows(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows.slice(0, 1500)
+    .filter((r) => r && (typeof r.talepId === 'string' || typeof r.talepId === 'number'))
+    .map((r) => ({
+      talepId: String(r.talepId).slice(0, 32),
+      fileNumber: strOrNull(r.fileNumber, 64),
+      customer: strOrNull(r.customer, 120),
+      plate: strOrNull(r.plate, 20),
+      brand: strOrNull(r.brand, 64),
+      model: strOrNull(r.model, 64),
+      dateStr: strOrNull(r.dateStr, 32),
+    }));
+}
 
 function json(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -97,24 +142,30 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
 
       if (path === '/api/claims/open') {
-        if (!body.claimKey || !body.talepId || !body.operatorName || !body.deviceId) {
-          return json(res, 400, { ok: false, error: 'eksik alan (claimKey, talepId, operatorName, deviceId)' });
+        // Tip+uzunluk doğrulaması: truthy kontrolü yetmez — string olmayan alanlar
+        // (örn. nesne) TTL süpürücüsünde DB yazımını patlatıp süreci çökertebilir.
+        const claimKey = idStr(body.claimKey, 64);
+        const talepId = idStr(body.talepId, 32);
+        const operatorName = isStr(body.operatorName, 64) ? body.operatorName : null;
+        const deviceId = idStr(body.deviceId, 64);
+        if (!claimKey || !talepId || !operatorName || !deviceId) {
+          return json(res, 400, { ok: false, error: 'eksik/geçersiz alan (claimKey, talepId, operatorName, deviceId)' });
         }
         // Eklenti open ile birlikte kuyruk satırlarını da gönderebilir (plaka hafızası).
-        if (Array.isArray(body.queueRows) && body.queueRows.length) {
-          upsertQueueRows(body.queueRows, new Date().toISOString());
-        }
-        return json(res, 200, claims.open(body));
+        const queueRows = cleanQueueRows(body.queueRows);
+        if (queueRows.length) upsertQueueRows(queueRows, new Date().toISOString());
+        return json(res, 200, claims.open({ ...body, claimKey, talepId, operatorName, deviceId }));
       }
 
       if (path === '/api/claims/heartbeat') {
-        if (!body.claimKey) return json(res, 400, { ok: false, error: 'claimKey gerekli' });
-        return json(res, 200, claims.heartbeat(body.claimKey, body.visible));
+        if (!isStr(body.claimKey, 64)) return json(res, 400, { ok: false, error: 'claimKey gerekli' });
+        return json(res, 200, claims.heartbeat(body.claimKey, body.visible === true ? true : body.visible === false ? false : undefined));
       }
 
       if (path === '/api/claims/close') {
-        if (!body.claimKey) return json(res, 400, { ok: false, error: 'claimKey gerekli' });
-        return json(res, 200, claims.close(body.claimKey, body.reason));
+        if (!isStr(body.claimKey, 64)) return json(res, 400, { ok: false, error: 'claimKey gerekli' });
+        const reason = VALID_REASONS.has(body.reason) ? body.reason : 'tab_closed';
+        return json(res, 200, claims.close(body.claimKey, reason));
       }
 
       if (path === '/api/queue/snapshot') {
@@ -122,8 +173,9 @@ const server = createServer(async (req, res) => {
         const nowMs = Date.now();
         if (nowMs - lastSnapshotMs < 30_000) return json(res, 200, { ok: true, throttled: true });
         lastSnapshotMs = nowMs;
-        upsertQueueRows(body.rows, new Date().toISOString());
-        claims.setQueueSnapshot(body.rows);
+        const rows = cleanQueueRows(body.rows);
+        upsertQueueRows(rows, new Date().toISOString());
+        claims.setQueueSnapshot(rows, body.partial === true);
         return json(res, 200, { ok: true });
       }
 
